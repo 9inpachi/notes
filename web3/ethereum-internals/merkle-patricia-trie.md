@@ -1,5 +1,8 @@
 # Merkle Patricia Trie
 
+- https://ethereum.org/developers/docs/data-structures-and-encoding/patricia-merkle-trie/
+- https://medium.com/codechain/modified-merkle-patricia-trie-how-ethereum-saves-a-state-e6d7555078dd
+
 This is a special form of Trie data structure that Ethereum uses to store and cryptographically verify all of its key-value data. This includes accounts state, contract storage, transactions and receipts (in a block).
 
 As a start, this is how a Radix Trie works with Ethereum requirements. This trie is then extended into Merkle Patricia Trie.
@@ -42,3 +45,12 @@ Node '6F'  =  db.lookup(h2)
 
 No nibbles left: slot 16 (value) = "cat"   ->   get("6F") = "cat"
 ```
+
+## Types of Nodes in a Merkle Patricia Trie
+
+The trie has 4 kinds of nodes.
+
+1. `Null`: (represented as empty string).
+2. `Branch`: A full node with 17 slots array with first 16 possible hex and 17th the value `[h1, ...h16, value]`.
+3. `Leaf`: The terminal node which contains the path and value `[encodedPath, value]`.
+4. `Extension`: An extended path where multiple characters long path don't have a leaf/branch in between `[encodedPath, key]`.
