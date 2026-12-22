@@ -146,9 +146,14 @@ fn add_to_trie(
 
         // Create a new extension branching out of the branch.
 
-        // If the extension path after the split has more than one character,
-        // then create a new extension pointing the current extension's child.
-        if after_path_existing.len() > 1 {
+        // 2.c. Point to the current extension's child if the path after split
+        // only has one character.
+        if after_path_existing.len() == 1 {
+          branch.children[after_path_existing[0] as usize] = Some(extension.child);
+        } else {
+          // 2.c. Else if the extension path after the split has more than one
+          // character, then create a new extension pointing the current
+          // extension's child.
           let extension_from_branch = TrieNode::Extension(Extension {
             // The first character of the path becomes a slot of the branch
             // below so it's not part of the node path.
@@ -160,10 +165,6 @@ fn add_to_trie(
           // Point to the new extension that contains the current extension's
           // child.
           branch.children[after_path_existing[0] as usize] = Some(extension_from_branch_hash);
-        } else {
-          // Point to the current extension's child if the path after split only
-          // has one character.
-          branch.children[after_path_existing[0] as usize] = Some(extension.child);
         }
 
         // END Create a new extension branching out of the branch.
