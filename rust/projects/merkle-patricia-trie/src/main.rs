@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
-use sha3::{Digest, Keccak256};
+use sha3::{Digest, Keccak256, digest::common};
 
 // [encodedPath, value]
 #[derive(Clone, Serialize, Deserialize)]
@@ -111,21 +111,19 @@ fn add_to_trie(
         }
       } else {
         // Split in the middle and add a branch.
-        let (common_path, after_path_existing) = extension.path.split_at(match_len);
-
-        // 2.a. Case when the key to be added ends in the middle and becomes
-        // value in the branch.
-        let branch_value = if match_len == key.len() {
-          value.clone()
-        } else {
-          Vec::new()
-        };
+        let (common_path, extension_rest_path) = extension.path.split_at(match_len);
 
         // Fully build branch node before adding to db to have the correct hash
         // of the node.
         let mut branch = Branch {
           children: [Option::None; 16],
-          value: branch_value,
+          // 2.a. Case when the key to be added ends in the middle and becomes
+          // value in the branch.
+          value: if match_len == key.len() {
+            value.clone()
+          } else {
+            Vec::new()
+          },
         };
 
         // 2.b. Case when the key to be added becomes a leaf branching out of
@@ -148,8 +146,8 @@ fn add_to_trie(
 
         // 2.c. Point to the current extension's child if the path after split
         // only has one character.
-        if after_path_existing.len() == 1 {
-          branch.children[after_path_existing[0] as usize] = Some(extension.child);
+        if extension_rest_path.len() == 1 {
+          branch.children[extension_rest_path[0] as usize] = Some(extension.child);
         } else {
           // 2.c. Else if the extension path after the split has more than one
           // character, then create a new extension pointing the current
@@ -157,14 +155,14 @@ fn add_to_trie(
           let extension_from_branch = TrieNode::Extension(Extension {
             // The first character of the path becomes a slot of the branch
             // below so it's not part of the node path.
-            path: after_path_existing[1..].to_vec(),
+            path: extension_rest_path[1..].to_vec(),
             child: extension.child,
           });
           let extension_from_branch_hash = keccak_trie_node(&extension_from_branch);
           db.insert(extension_from_branch_hash, extension_from_branch);
           // Point to the new extension that contains the current extension's
           // child.
-          branch.children[after_path_existing[0] as usize] = Some(extension_from_branch_hash);
+          branch.children[extension_rest_path[0] as usize] = Some(extension_from_branch_hash);
         }
 
         // END Create a new extension branching out of the branch.
@@ -188,17 +186,87 @@ fn add_to_trie(
 
       TrieNode::Extension(extension)
     }
-    // Leaf node cases.
-    // 1. The leaf path splits in the middle.
-    // 1.a. Create an extension and a branch with two leaves (one old and one new) if
-    //      the key to be added has unmatched characters.
-    // 1.b. Create an extension and a branch (with value of the new node)
-    //      if the key to be added ends in the middle.
-    // 2. The new node's key is longer than the leaf.
-    // 2.a. Create an extension and a branch (with value of current node)
-    //      and a new leaf branching out of the new branch.
-    // 3. The key equals the leaf path: replace the value.
-    TrieNode::Leaf(mut leaf) => TrieNode::Leaf(leaf),
+    // 1. If the key equals to the leaf path, then update the node's value.
+    // 2. If the key differs from `leaf.path` or one of them ends before the other, split the path at the end of the common path and create a branch at the split.
+    // 2.a. If the key ends at the split, the new value goes in the branch's value slot.
+    // 2.b. If the key continues past the split, the new value goes in a new leaf under the branch. Its slot in the branch is the key's first nibble after the common part, and the new leaf's path is the rest of the key after that nibble.
+    // 2.c. Old leaf's right part (the path after the split): its first nibble picks the branch slot which points to a leaf whose path is the rest of the right part after that nibble, holding the old value. Otherwise, if the right part is empty, the old value goes into the branch's value slot.
+    // 2.d. Old leaf's left part (the common part): if it's empty, simply return the branch's hash. Otherwise, create an extension with the common part and point it to the branch.
+    TrieNode::Leaf(mut leaf) => {
+      // 1.
+      if key.eq(&leaf.path) {
+        leaf.value = value;
+
+        TrieNode::Leaf(leaf)
+      } else {
+        let match_len = leaf
+          .path
+          .iter()
+          .zip(&key)
+          .take_while(|(x, y)| x == y)
+          .count();
+
+        let (common_path, leaf_rest_path) = leaf.path.split_at(match_len);
+
+        // Create branch at the split.
+        let mut branch = Branch {
+          children: [Option::None; 16],
+          value: if match_len == leaf.path.len() {
+            leaf.value.clone()
+          } else if match_len == key.len() {
+            value.clone()
+          } else {
+            Vec::new()
+          },
+        };
+
+        // If the key continues after the split.
+        if key.len() > match_len {
+          let (_, new_leaf_path) = key.split_at(match_len);
+          let new_leaf = TrieNode::Leaf(Leaf {
+            path: new_leaf_path[1..].to_vec(),
+            value: value.clone(),
+          });
+          let new_leaf_hash = keccak_trie_node(&new_leaf);
+          db.insert(new_leaf_hash, new_leaf);
+
+          branch.children[new_leaf_path[0] as usize] = Some(new_leaf_hash);
+        }
+
+        // 2.c. If the branch was created in the middle of the existing leaf path.
+        if leaf_rest_path.len() > 0 {
+          let leaf_node = TrieNode::Leaf(Leaf {
+            path: leaf_rest_path[1..].to_vec(),
+            value: leaf.value.clone(),
+          });
+          let leaf_node_hash = keccak_trie_node(&leaf_node);
+
+          db.insert(leaf_node_hash, leaf_node);
+
+          branch.children[leaf_rest_path[0] as usize] = Some(leaf_node_hash);
+        }
+
+        let branch_node = TrieNode::Branch(branch);
+        let branch_node_hash = keccak_trie_node(&branch_node);
+
+        db.insert(branch_node_hash, branch_node);
+
+        // If there is no common path, then this leaf is replaced by the new branch.
+        if common_path.len() == 0 {
+          return branch_node_hash;
+        } else {
+          let extension_node = TrieNode::Extension(Extension {
+            path: common_path.to_vec(),
+            child: branch_node_hash,
+          });
+          let extension_node_hash = keccak_trie_node(&extension_node);
+
+          db.insert(extension_node_hash, extension_node);
+
+          return extension_node_hash;
+        }
+      }
+    }
   };
 
   let updated_node_hash = keccak_trie_node(&updated_node);
