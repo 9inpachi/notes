@@ -4,27 +4,27 @@ use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256, digest::common};
 
 // [encodedPath, value]
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Leaf {
   path: Vec<u8>,
   value: Vec<u8>,
 }
 
 // [hex1, hex2, ...hex16, value]
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Branch {
   children: [Option<[u8; 32]>; 16],
   value: Vec<u8>,
 }
 
 // [encodedPath, childHash]
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct Extension {
   path: Vec<u8>,
   child: [u8; 32],
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 enum TrieNode {
   Leaf(Leaf),
   Branch(Branch),
@@ -32,34 +32,53 @@ enum TrieNode {
 }
 
 fn main() {
-  let db: HashMap<[u8; 32], TrieNode> = HashMap::new();
+  let mut db: HashMap<[u8; 32], TrieNode> = HashMap::new();
 
-  let rootBranch = Branch {
-    children: [Option::None; 16],
-    value: vec![],
-  };
-  let rootNode = TrieNode::Branch(rootBranch);
+  let root_node_hash = add_to_trie(
+    &mut db,
+    None,
+    vec![0, 1, 2],
+    "abc".as_bytes().into(),
+  );
+
+  let root_node = db.get(&root_node_hash).cloned();
+  let root_node_hash = add_to_trie(
+    &mut db,
+    root_node,
+    vec![0, 1, 2, 3],
+    "abcd".as_bytes().into(),
+  );
+  let root_node = db.get(&root_node_hash).cloned();
+
+  println!("{root_node:?}");
 }
 
 fn add_to_trie(
   db: &mut HashMap<[u8; 32], TrieNode>,
-  node: TrieNode,
+  node: Option<TrieNode>,
   key: Vec<u8>,
   value: Vec<u8>,
 ) -> [u8; 32] {
   // Current node hash.
-  let current_node_hash = keccak_trie_node(&node);
+  let current_node_hash = node.as_ref().map_or([0u8; 32], keccak_trie_node);
 
   let updated_node = match node {
+    None => {
+      let leaf_node = TrieNode::Leaf(Leaf { path: key, value });
+      let leaf_node_hash = keccak_trie_node(&leaf_node);
+      db.insert(leaf_node_hash, leaf_node);
+
+      return leaf_node_hash;
+    }
     // Branch node cases.
     // 1. Move to the next child node.
     // 2. Create a leaf node with the remaining key bytes.
-    TrieNode::Branch(mut branch) => {
+    Some(TrieNode::Branch(mut branch)) => {
       match key.first() {
         Some(next_byte) => {
           if let Some(child_hash) = branch.children[*next_byte as usize] {
             if let Some(child_node) = db.get(&child_hash).cloned() {
-              let hash = add_to_trie(db, child_node, key[1..].to_vec(), value);
+              let hash = add_to_trie(db, Some(child_node), key[1..].to_vec(), value);
 
               branch.children[*next_byte as usize] = Some(hash);
             }
@@ -95,7 +114,7 @@ fn add_to_trie(
     // 2.d. After the split, if the left part has 0 characters,
     //      then replace the extension with the branch. Else point the
     //      extension to the branch.
-    TrieNode::Extension(mut extension) => {
+    Some(TrieNode::Extension(mut extension)) => {
       let match_len = extension
         .path
         .iter()
@@ -106,7 +125,7 @@ fn add_to_trie(
       // 1. Lead to the next node.
       if key.starts_with(&extension.path) {
         if let Some(child_node) = db.get(&extension.child).cloned() {
-          let hash = add_to_trie(db, child_node, key[match_len..].to_vec(), value);
+          let hash = add_to_trie(db, Some(child_node), key[match_len..].to_vec(), value);
           extension.child = hash;
         }
       } else {
@@ -192,7 +211,7 @@ fn add_to_trie(
     // 2.b. If the key continues past the split, the new value goes in a new leaf under the branch. Its slot in the branch is the key's first nibble after the common part, and the new leaf's path is the rest of the key after that nibble.
     // 2.c. Old leaf's right part (the path after the split): its first nibble picks the branch slot which points to a leaf whose path is the rest of the right part after that nibble, holding the old value. Otherwise, if the right part is empty, the old value goes into the branch's value slot.
     // 2.d. Old leaf's left part (the common part): if it's empty, simply return the branch's hash. Otherwise, create an extension with the common part and point it to the branch.
-    TrieNode::Leaf(mut leaf) => {
+    Some(TrieNode::Leaf(mut leaf)) => {
       // 1.
       if key.eq(&leaf.path) {
         leaf.value = value;
