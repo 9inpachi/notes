@@ -32,8 +32,8 @@ enum TrieNode {
 }
 
 pub trait Trie {
-  fn insert(&mut self, key: Vec<u8>, value: Vec<u8>);
-  fn get(&self, key: Vec<u8>) -> Option<Vec<u8>>;
+  fn insert(&mut self, key: &[u8], value: Vec<u8>);
+  fn get(&self, key: &[u8]) -> Option<&[u8]>;
   fn root_hash(&self) -> [u8; 32];
 }
 
@@ -54,22 +54,16 @@ impl MerklePatriciaTrie {
 }
 
 impl Trie for MerklePatriciaTrie {
-  fn insert(&mut self, key: Vec<u8>, value: Vec<u8>) {
+  fn insert(&mut self, key: &[u8], value: Vec<u8>) {
     let root_hash = add_to_trie(&mut self.db, self.root_node.clone(), key, value);
 
     self.root_hash = root_hash;
     self.root_node = self.db.get(&root_hash).cloned();
   }
 
-  fn get(&self, key: Vec<u8>) -> Option<Vec<u8>> {
-    if let Some(root_node) = self.root_node.clone() {
-      let node = lookup_in_trie(&self.db, root_node, key);
-
-      return match node {
-        Some(TrieNode::Leaf(leaf)) => Some(leaf.value),
-        Some(TrieNode::Branch(branch)) if branch.value.len() > 0 => Some(branch.value),
-        _other => None,
-      };
+  fn get(&self, key: &[u8]) -> Option<&[u8]> {
+    if let Some(root_node) = self.root_node.as_ref() {
+      return lookup_in_trie(&self.db, root_node, key);
     }
 
     None
@@ -80,28 +74,28 @@ impl Trie for MerklePatriciaTrie {
   }
 }
 
-fn lookup_in_trie(
-  db: &HashMap<[u8; 32], TrieNode>,
-  node: TrieNode,
-  key: Vec<u8>,
-) -> Option<TrieNode> {
+fn lookup_in_trie<'a>(
+  db: &'a HashMap<[u8; 32], TrieNode>,
+  node: &'a TrieNode,
+  key: &[u8],
+) -> Option<&'a [u8]> {
   match node {
     TrieNode::Leaf(leaf) => {
       if key.eq(&leaf.path) {
-        return Some(TrieNode::Leaf(leaf));
+        return Some(&leaf.value);
       }
 
       return None;
     }
     TrieNode::Branch(branch) => {
       if key.is_empty() {
-        return Some(TrieNode::Branch(branch));
+        return Some(&branch.value);
       }
 
       if let Some(next_byte) = key.first() {
         if let Some(child_node_hash) = branch.children[*next_byte as usize] {
-          if let Some(child_node) = db.get(&child_node_hash).cloned() {
-            return lookup_in_trie(db, child_node, key[1..].to_vec());
+          if let Some(child_node) = db.get(&child_node_hash) {
+            return lookup_in_trie(db, child_node, &key[1..]);
           }
         }
       };
@@ -116,12 +110,12 @@ fn lookup_in_trie(
       let match_len = extension
         .path
         .iter()
-        .zip(&key)
+        .zip(key)
         .take_while(|(x, y)| x == y)
         .count();
 
-      if let Some(child_node) = db.get(&extension.child).cloned() {
-        return lookup_in_trie(db, child_node, key[match_len..].to_vec());
+      if let Some(child_node) = db.get(&extension.child) {
+        return lookup_in_trie(db, child_node, &key[match_len..]);
       }
 
       return None;
@@ -132,7 +126,7 @@ fn lookup_in_trie(
 fn add_to_trie(
   db: &mut HashMap<[u8; 32], TrieNode>,
   node: Option<TrieNode>,
-  key: Vec<u8>,
+  key: &[u8],
   value: Vec<u8>,
 ) -> [u8; 32] {
   // Current node hash.
@@ -140,7 +134,10 @@ fn add_to_trie(
 
   let updated_node = match node {
     None => {
-      let leaf_node = TrieNode::Leaf(Leaf { path: key, value });
+      let leaf_node = TrieNode::Leaf(Leaf {
+        path: key.to_vec(),
+        value,
+      });
       let leaf_node_hash = keccak_trie_node(&leaf_node);
       db.insert(leaf_node_hash, leaf_node);
 
@@ -154,7 +151,7 @@ fn add_to_trie(
         Some(next_byte) => {
           if let Some(child_hash) = branch.children[*next_byte as usize] {
             if let Some(child_node) = db.get(&child_hash).cloned() {
-              let hash = add_to_trie(db, Some(child_node), key[1..].to_vec(), value);
+              let hash = add_to_trie(db, Some(child_node), &key[1..], value);
 
               branch.children[*next_byte as usize] = Some(hash);
             }
@@ -194,14 +191,14 @@ fn add_to_trie(
       let match_len = extension
         .path
         .iter()
-        .zip(&key)
+        .zip(key)
         .take_while(|(x, y)| x == y)
         .count();
 
       // 1. Lead to the next node.
       if key.starts_with(&extension.path) {
         if let Some(child_node) = db.get(&extension.child).cloned() {
-          let hash = add_to_trie(db, Some(child_node), key[match_len..].to_vec(), value);
+          let hash = add_to_trie(db, Some(child_node), &key[match_len..], value);
           extension.child = hash;
         }
       } else {
@@ -297,7 +294,7 @@ fn add_to_trie(
         let match_len = leaf
           .path
           .iter()
-          .zip(&key)
+          .zip(key)
           .take_while(|(x, y)| x == y)
           .count();
 
