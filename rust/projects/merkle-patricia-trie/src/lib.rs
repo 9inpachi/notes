@@ -3,6 +3,8 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sha3::{Digest, Keccak256};
 
+type Hash = [u8; 32];
+
 // [encodedPath, value]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Leaf {
@@ -21,7 +23,7 @@ struct Branch {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Extension {
   path: Vec<u8>,
-  child: [u8; 32],
+  child: Hash,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,13 +36,13 @@ enum TrieNode {
 pub trait Trie {
   fn insert(&mut self, key: &[u8], value: Vec<u8>);
   fn get(&self, key: &[u8]) -> Option<&[u8]>;
-  fn root_hash(&self) -> [u8; 32];
+  fn root_hash(&self) -> Hash;
 }
 
 pub struct MerklePatriciaTrie {
-  db: HashMap<[u8; 32], TrieNode>,
+  db: HashMap<Hash, TrieNode>,
   root_node: Option<TrieNode>,
-  root_hash: [u8; 32],
+  root_hash: Hash,
 }
 
 impl MerklePatriciaTrie {
@@ -69,13 +71,13 @@ impl Trie for MerklePatriciaTrie {
     None
   }
 
-  fn root_hash(&self) -> [u8; 32] {
+  fn root_hash(&self) -> Hash {
     self.root_hash
   }
 }
 
 fn lookup_in_trie<'a>(
-  db: &'a HashMap<[u8; 32], TrieNode>,
+  db: &'a HashMap<Hash, TrieNode>,
   node: &'a TrieNode,
   key: &[u8],
 ) -> Option<&'a [u8]> {
@@ -107,12 +109,7 @@ fn lookup_in_trie<'a>(
         return None;
       }
 
-      let match_len = extension
-        .path
-        .iter()
-        .zip(key)
-        .take_while(|(x, y)| x == y)
-        .count();
+      let match_len = common_prefix_len(&extension.path, key);
 
       if let Some(child_node) = db.get(&extension.child) {
         return lookup_in_trie(db, child_node, &key[match_len..]);
@@ -124,11 +121,11 @@ fn lookup_in_trie<'a>(
 }
 
 fn add_to_trie(
-  db: &mut HashMap<[u8; 32], TrieNode>,
+  db: &mut HashMap<Hash, TrieNode>,
   node: Option<TrieNode>,
   key: &[u8],
   value: Vec<u8>,
-) -> [u8; 32] {
+) -> Hash {
   // Current node hash.
   let current_node_hash = node.as_ref().map_or([0u8; 32], keccak_trie_node);
 
@@ -138,8 +135,8 @@ fn add_to_trie(
         path: key.to_vec(),
         value,
       });
-      let leaf_node_hash = keccak_trie_node(&leaf_node);
-      db.insert(leaf_node_hash, leaf_node);
+
+      let leaf_node_hash = store_in_db(db, leaf_node);
 
       return leaf_node_hash;
     }
@@ -161,8 +158,7 @@ fn add_to_trie(
               value,
             });
 
-            let node_hash = keccak_trie_node(&leaf_node);
-            db.insert(node_hash, leaf_node);
+            let node_hash = store_in_db(db, leaf_node);
 
             branch.children[*next_byte as usize] = Some(node_hash);
           };
@@ -188,12 +184,7 @@ fn add_to_trie(
     //      then replace the extension with the branch. Else point the
     //      extension to the branch.
     Some(TrieNode::Extension(mut extension)) => {
-      let match_len = extension
-        .path
-        .iter()
-        .zip(key)
-        .take_while(|(x, y)| x == y)
-        .count();
+      let match_len = common_prefix_len(&extension.path, key);
 
       // 1. Lead to the next node.
       if key.starts_with(&extension.path) {
@@ -228,8 +219,7 @@ fn add_to_trie(
             path: leaf_path[1..].to_vec(),
             value: value.clone(),
           });
-          let leaf_node_hash = keccak_trie_node(&leaf_node);
-          db.insert(leaf_node_hash, leaf_node);
+          let leaf_node_hash = store_in_db(db, leaf_node);
 
           branch.children[leaf_path[0] as usize] = Some(leaf_node_hash);
         }
@@ -250,8 +240,7 @@ fn add_to_trie(
             path: extension_rest_path[1..].to_vec(),
             child: extension.child,
           });
-          let extension_from_branch_hash = keccak_trie_node(&extension_from_branch);
-          db.insert(extension_from_branch_hash, extension_from_branch);
+          let extension_from_branch_hash = store_in_db(db, extension_from_branch);
           // Point to the new extension that contains the current extension's
           // child.
           branch.children[extension_rest_path[0] as usize] = Some(extension_from_branch_hash);
@@ -261,8 +250,7 @@ fn add_to_trie(
 
         // Point the old extension to the newly created branch.
         let branch_node = TrieNode::Branch(branch);
-        let branch_node_hash = keccak_trie_node(&branch_node);
-        db.insert(branch_node_hash, branch_node);
+        let branch_node_hash = store_in_db(db, branch_node);
 
         // 2.d. If the left/common part of the split has any characters, then
         // point the existing extensing to the branch.
@@ -291,13 +279,7 @@ fn add_to_trie(
 
         TrieNode::Leaf(leaf)
       } else {
-        let match_len = leaf
-          .path
-          .iter()
-          .zip(key)
-          .take_while(|(x, y)| x == y)
-          .count();
-
+        let match_len = common_prefix_len(&leaf.path, key);
         let (common_path, leaf_rest_path) = leaf.path.split_at(match_len);
 
         // Create branch at the split.
@@ -319,8 +301,7 @@ fn add_to_trie(
             path: new_leaf_path[1..].to_vec(),
             value: value.clone(),
           });
-          let new_leaf_hash = keccak_trie_node(&new_leaf);
-          db.insert(new_leaf_hash, new_leaf);
+          let new_leaf_hash = store_in_db(db, new_leaf);
 
           branch.children[new_leaf_path[0] as usize] = Some(new_leaf_hash);
         }
@@ -331,29 +312,23 @@ fn add_to_trie(
             path: leaf_rest_path[1..].to_vec(),
             value: leaf.value.clone(),
           });
-          let leaf_node_hash = keccak_trie_node(&leaf_node);
-
-          db.insert(leaf_node_hash, leaf_node);
+          let leaf_node_hash = store_in_db(db, leaf_node);
 
           branch.children[leaf_rest_path[0] as usize] = Some(leaf_node_hash);
         }
 
         let branch_node = TrieNode::Branch(branch);
-        let branch_node_hash = keccak_trie_node(&branch_node);
-
-        db.insert(branch_node_hash, branch_node);
+        let branch_node_hash = store_in_db(db, branch_node);
 
         // If there is no common path, then this leaf is replaced by the new branch.
-        if common_path.len() == 0 {
+        if common_path.is_empty() {
           return branch_node_hash;
         } else {
           let extension_node = TrieNode::Extension(Extension {
             path: common_path.to_vec(),
             child: branch_node_hash,
           });
-          let extension_node_hash = keccak_trie_node(&extension_node);
-
-          db.insert(extension_node_hash, extension_node);
+          let extension_node_hash = store_in_db(db, extension_node);
 
           return extension_node_hash;
         }
@@ -370,7 +345,36 @@ fn add_to_trie(
   return updated_node_hash;
 }
 
-fn keccak_trie_node(trie_node: &TrieNode) -> [u8; 32] {
+fn keccak_trie_node(trie_node: &TrieNode) -> Hash {
   let serialized_node = postcard::to_stdvec(trie_node).unwrap();
   Keccak256::digest(serialized_node).into()
 }
+
+fn store_in_db(db: &mut HashMap<Hash, TrieNode>, node: TrieNode) -> Hash {
+  let node_hash = keccak_trie_node(&node);
+  db.insert(node_hash, node);
+
+  node_hash
+}
+
+fn common_prefix_len(a: &Vec<u8>, b: &[u8]) -> usize {
+  a.iter().zip(b).take_while(|(x, y)| x == y).count()
+}
+
+// fn extend_if_needed(
+//   db: &mut HashMap<Hash, TrieNode>,
+//   path: &[u8],
+//   child: Hash,
+// ) -> Hash {
+//   if path.is_empty() {
+//     return child;
+//   }
+
+//   let extension_node = TrieNode::Extension(Extension {
+//     path: path.to_vec(),
+//     child,
+//   });
+//   let extension_node_hash = store_in_db(db, extension_node);
+
+//   extension_node_hash
+// }
